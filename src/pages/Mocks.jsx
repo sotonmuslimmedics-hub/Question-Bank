@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
-import { fmtDate, fmtDuration } from '../lib/mock'
+import { fmtDate, fmtDuration, paperUnit } from '../lib/mock'
 import { PageHeader, Notice, Empty, Pill, Modal, card, btnDark, btnPrimary, btnGhost } from '../components/ui'
 
 // Student-facing list of timed mock papers.
@@ -34,7 +34,7 @@ export default function Mocks() {
   return (
     <div className="mx-auto max-w-2xl">
       <PageHeader title="Mock exams">
-        Timed multiple-choice papers under exam conditions. The clock keeps running if you leave, you see no answers until you submit, and you can retake a paper as many times as you like.
+        Timed papers under exam conditions: multiple-choice, and practical papers with photo stations that you mark yourself afterwards. The clock keeps running if you leave, you see no answers until you submit, and you can retake a paper as many times as you like.
       </PageHeader>
       <Notice tone="error" onClose={() => setError('')}>{error}</Notice>
 
@@ -56,15 +56,22 @@ export default function Mocks() {
               </div>
               {p.description && <p className="mt-1 text-sm text-stone-600">{p.description}</p>}
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-stone-500">
-                <Pill tone="brand">{p.question_count} questions</Pill>
+                <Pill tone="brand">{p.question_count} {paperUnit(p.paper_type, p.question_count)}</Pill>
+                {p.paper_type === 'practical' && <Pill tone="amber">Practical · self-marked</Pill>}
                 <Pill tone="brand">{fmtDuration(p.duration_minutes)}</Pill>
                 {p.closes_at && live && <span>Closes {fmtDate(p.closes_at)}</span>}
                 {p.opens_at && new Date(p.opens_at) > new Date() && <span>Opens {fmtDate(p.opens_at)}</span>}
               </div>
 
+              {p.unmarked_attempt_id && (
+                <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                  You haven’t marked your last attempt yet.
+                  <Link to={`/mocks/${p.unmarked_attempt_id}/results`} className="ml-2 font-semibold underline">Mark it now</Link>
+                </p>
+              )}
               {p.attempts_done > 0 && (
                 <p className="mt-3 text-sm text-stone-600">
-                  Best score <b>{p.best_pct}%</b> · {p.attempts_done} attempt{p.attempts_done === 1 ? '' : 's'}
+                  {p.best_pct != null ? <>Best score <b>{p.best_pct}%</b> · </> : null}{p.attempts_done} attempt{p.attempts_done === 1 ? '' : 's'}
                   {p.last_attempt_id && (
                     <Link to={`/mocks/${p.last_attempt_id}/results`} className="ml-2 font-medium text-brand-600 underline">
                       Review last attempt
@@ -100,9 +107,13 @@ export default function Mocks() {
       {confirming && (
         <Modal title={`Start “${confirming.title}”?`} onClose={() => setConfirming(null)}>
           <ul className="list-disc space-y-1.5 pl-5 text-sm text-stone-600">
-            <li>You have <b>{fmtDuration(confirming.duration_minutes)}</b> for <b>{confirming.question_count} questions</b>. The clock starts now.</li>
+            <li>You have <b>{fmtDuration(confirming.duration_minutes)}</b> for <b>{confirming.question_count} {paperUnit(confirming.paper_type, confirming.question_count)}</b>. The clock starts now.</li>
             <li>It keeps running if you close the page. Come back to this screen and tap Resume.</li>
-            <li>You see no answers until you submit. When time runs out, it submits for you.</li>
+            {confirming.paper_type === 'practical' ? (
+              <li>You type an answer for each part of each station. After you submit (or time runs out) you see the model answers and <b>mark yourself</b>.</li>
+            ) : (
+              <li>You see no answers until you submit. When time runs out, it submits for you.</li>
+            )}
             <li>Answers save as you go, so a dropped connection won’t lose them.</li>
           </ul>
           <div className="mt-5 flex justify-end gap-2">

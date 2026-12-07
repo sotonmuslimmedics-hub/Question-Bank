@@ -61,7 +61,7 @@ broken, or hidden but actually allowed.
   accepted answers; plain substring match; runs as the caller so RLS applies; returns at most 150 ids — keep
   `SEARCH_CAP` in `ManageQuestions.jsx` in step with the `limit 150` inside the function). It exists because PostgREST
   can't OR a condition on a question with one on its child `question_parts` rows.
-- **Timed mock exams.** Tables `mock_papers`, `mock_paper_questions`, `mock_attempts`, `mock_answers`; MCQ only;
+- **Timed mock exams.** Tables `mock_papers`, `mock_paper_questions`, `mock_attempts`, `mock_answers`, `mock_part_answers`; two paper types (see "Practical papers" below);
   retakes allowed (one sitting in progress at a time); an open window per paper (`status` draft/live/closed plus
   optional `opens_at`/`closes_at`). Screens: students `Mocks.jsx` (list) → `MockExam.jsx` (timer, autosave, flags,
   submit) → `MockResults.jsx` (score, subjects, cohort percentile, review); leads `admin/MockPapers.jsx` (create,
@@ -79,6 +79,18 @@ broken, or hidden but actually allowed.
     `mock_list`, `mock_start`, `mock_get`, `mock_save`, `mock_submit`, `mock_results` (+ lead-only `mock_release`).
     The deadline is stored server-side (`deadline_at`, 15 s grace); expired sittings are scored lazily the next time
     they're read. `mock_get` never returns correct answers or explanations; `mock_results` does, only once submitted.
+  - **Practical papers** (`mock_papers.paper_type = 'practical'`, the default is `'mcq'`). Made of photo **station** questions
+    (`question_type = 'station'`, each with parts that have typed answers). The student sits it against the same server-side
+    clock, typing an answer for each part (saved to `mock_part_answers`; the station flag reuses `mock_answers`). On submit the
+    sitting is only *closed* (`mock_finalize` sets `submitted_at` and `total` = number of parts, `score` stays null). The student
+    then sees the model answers and marks each part themselves in `MockResultsPractical.jsx`, which calls `mock_self_mark`
+    (sets `marked_at` the first time, and `score` = parts marked correct; marks can be changed later). The typed answer is
+    compared with the accepted answers (`checkAnswer` in `src/lib/answers.js`, same as practice) only to *pre-fill* a suggestion.
+    The score is self-marked and labelled so; the cohort percentile counts only marked sittings. `mock_get` never returns accepted
+    answers or explanations for stations either. A paper's type can't change once it has questions, and a trigger
+    (`mock_pq_type`) stops the wrong kind of question being added (MCQ paper = MCQs, practical paper = stations). The
+    "Add to paper…" dialog and `MockPapers.jsx` are type-aware. Station *parts* are scored, not whole stations: a station with 2
+    parts is worth 2.
   - **Payment hook.** `mock_can_access(paper)` currently returns true for everyone; change it when payment goes live.
   - **Privacy.** Sittings are readable only by their owner (not even admins). The cohort percentile in
     `mock_results` appears only when 5+ students have sat the paper, using each student's first sitting.

@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase'
 import { imageUrl } from '../lib/images'
 import { LETTERS, barColour, fmtClock, fmtDuration } from '../lib/mock'
 import { Notice, Pill, card, btnDark } from '../components/ui'
+import MockResultsPractical from './MockResultsPractical'
 
 // Score, topic breakdown and a full review (with explanations) of one finished sitting.
 export default function MockResults() {
@@ -43,6 +44,7 @@ export default function MockResults() {
     )
   }
   if (!res) return <p className="p-8 text-center text-sm text-stone-400">Loading…</p>
+  if (res.paper_type === 'practical') return <MockResultsPractical res={res} attemptId={attemptId} onUpdated={setRes} />
 
   const shown = res.questions
     .map((q, i) => ({ ...q, number: i + 1 }))

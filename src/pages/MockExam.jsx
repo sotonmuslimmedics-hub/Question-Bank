@@ -3,18 +3,21 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { imageUrl } from '../lib/images'
 import { LETTERS, outlineBtn, fmtClock } from '../lib/mock'
-import { Modal, Notice, btnDark, btnPrimary, btnGhost } from '../components/ui'
+import { Modal, Notice, btnDark, btnPrimary, btnGhost, inputCls } from '../components/ui'
 
 // The timed exam screen.
 //  * The deadline lives on the server. This page only displays a countdown against the server's clock,
 //    so refreshing, closing the tab or changing device never resets or extends the time.
 //  * Answers are saved as you go (batched, retried if the connection drops) and marked by the database
 //    on submit. The correct answers are never sent to this page.
+//  * Two kinds of paper share this screen: multiple-choice (pick an option, marked by the database on submit) and
+//    practical (photo stations: type an answer for each part; after submitting the student marks their own, see MockResults).
 export default function MockExam() {
   const { attemptId } = useParams()
   const nav = useNavigate()
   const [exam, setExam] = useState(null)
   const [answers, setAnswers] = useState({}) // question id -> { s: option index | null, f: flagged }
+  const [typed, setTyped] = useState({}) // practical papers: part id -> typed answer
   const [index, setIndex] = useState(0)
   const [left, setLeft] = useState(null) // seconds remaining
   const [saveState, setSaveState] = useState('saved') // saved | saving | retry
@@ -23,10 +26,13 @@ export default function MockExam() {
   const [confirming, setConfirming] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
+  const practical = exam?.paper?.paper_type === 'practical'
+
   const offsetRef = useRef(0) // server clock minus this device's clock, in ms
   const deadlineRef = useRef(0) // server time of the deadline, ms since epoch
   const answersRef = useRef({})
-  const pending = useRef(new Map()) // question id -> latest unsaved { q, s, f }
+  const typedRef = useRef({})
+  const pending = useRef(new Map()) // key -> latest unsaved item: { q, s, f } | { q, f } (station flag) | { p, t } (typed part answer)
   const flushing = useRef(null)
   const debounce = useRef(null)
   const submittedRef = useRef(false)
@@ -43,6 +49,8 @@ export default function MockExam() {
       const saved = Object.fromEntries(Object.entries(data.answers || {}).map(([q, a]) => [q, { s: a.selected, f: a.flagged }]))
       answersRef.current = saved
       setAnswers(saved)
+      typedRef.current = data.part_answers || {}
+      setTyped(typedRef.current)
       setExam(data)
       setLeft((deadlineRef.current - (Date.now() + offsetRef.current)) / 1000)
     })
@@ -54,9 +62,9 @@ export default function MockExam() {
     if (flushing.current) return flushing.current
     flushing.current = (async () => {
       while (pending.current.size) {
-        const batch = [...pending.current.values()]
+        const batch = [...pending.current.entries()]
         setSaveState('saving')
-        const { error: err } = await supabase.rpc('mock_save', { p_attempt: attemptId, p_answers: batch })
+        const { error: err } = await supabase.rpc('mock_save', { p_attempt: attemptId, p_answers: batch.map(([, item]) => item) })
         if (err) {
           if (/finished|Time is up/i.test(err.message)) {
             pending.current.clear() // too late to save; submit/auto-submit will take what is already stored
@@ -65,7 +73,7 @@ export default function MockExam() {
           return
         }
         // forget only what has not changed again while the request was in flight
-        for (const b of batch) if (pending.current.get(b.q) === b) pending.current.delete(b.q)
+        for (const [key, item] of batch) if (pending.current.get(key) === item) pending.current.delete(key)
       }
       setSaveState('saved')
     })().finally(() => { flushing.current = null })
@@ -83,10 +91,19 @@ export default function MockExam() {
     const next = { ...cur, ...patch }
     answersRef.current = { ...answersRef.current, [qid]: next }
     setAnswers(answersRef.current)
-    pending.current.set(qid, { q: qid, s: next.s, f: next.f })
+    pending.current.set(qid, practical ? { q: qid, f: next.f } : { q: qid, s: next.s, f: next.f })
     setSaveState('saving')
     clearTimeout(debounce.current)
     debounce.current = setTimeout(flush, 300)
+  }
+
+  function setTypedAnswer(partId, text) {
+    typedRef.current = { ...typedRef.current, [partId]: text }
+    setTyped(typedRef.current)
+    pending.current.set(`p:${partId}`, { p: partId, t: text })
+    setSaveState('saving')
+    clearTimeout(debounce.current)
+    debounce.current = setTimeout(flush, 600)
   }
 
   // ---- submit -------------------------------------------------------------
@@ -128,7 +145,7 @@ export default function MockExam() {
   // ---- keyboard: A–E to choose, arrows to move ------------------------------
   const n = exam?.questions.length || 0
   useEffect(() => {
-    if (!exam || showNav || confirming || submitting) return
+    if (!exam || practical || showNav || confirming || submitting) return // practical: keys go into the answer boxes
     const onKey = (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === 'ArrowRight') setIndex((i) => Math.min(n - 1, i + 1))
@@ -142,7 +159,7 @@ export default function MockExam() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [exam, index, showNav, confirming, submitting, n])
+  }, [exam, practical, index, showNav, confirming, submitting, n])
 
   if (error && !exam) {
     return (
@@ -156,7 +173,11 @@ export default function MockExam() {
 
   const q = exam.questions[index]
   const a = answers[q.id] || { s: null, f: false }
-  const answeredCount = exam.questions.filter((x) => answers[x.id]?.s != null).length
+  // a station counts as attempted once any of its parts has some text
+  const isDone = (x) => (practical ? x.parts.some((p) => (typed[p.id] || '').trim()) : answers[x.id]?.s != null)
+  const answeredCount = exam.questions.filter(isDone).length
+  const partsTotal = practical ? exam.questions.reduce((t, x) => t + x.parts.length, 0) : 0
+  const partsFilled = practical ? exam.questions.reduce((t, x) => t + x.parts.filter((p) => (typed[p.id] || '').trim()).length, 0) : 0
   const flaggedCount = exam.questions.filter((x) => answers[x.id]?.f).length
   const urgent = left !== null && left < 60
   const warn = left !== null && left < 600
@@ -169,7 +190,7 @@ export default function MockExam() {
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="truncate text-xs font-semibold text-stone-500">{exam.paper.title}</div>
-            <div className="text-sm font-bold">Question {index + 1} of {n}</div>
+            <div className="text-sm font-bold">{practical ? 'Station' : 'Question'} {index + 1} of {n}</div>
           </div>
           {/* fixed width, so the box never resizes when the save message below it changes */}
           <div className="w-28 shrink-0 text-center">
@@ -188,7 +209,7 @@ export default function MockExam() {
           </div>
         </div>
         <div className="mt-2 h-1 overflow-hidden rounded-full bg-stone-200">
-          <div className="h-full bg-brand-500 transition-all" style={{ width: `${(answeredCount / n) * 100}%` }} />
+          <div className="h-full bg-brand-500 transition-all" style={{ width: `${practical ? (partsFilled / Math.max(1, partsTotal)) * 100 : (answeredCount / n) * 100}%` }} />
         </div>
       </div>
 
@@ -196,26 +217,48 @@ export default function MockExam() {
 
       <div className="rounded-2xl border border-stone-200 bg-white p-5 text-[15px] leading-relaxed shadow-sm">
         <p className="whitespace-pre-line">{q.stem}</p>
-        {q.image_path && <img key={q.id} src={imageUrl(q.image_path)} alt="Question" className="mx-auto mt-3 max-h-[28rem] w-auto max-w-full rounded-xl" />}
+        {q.image_path && <img key={q.id} src={imageUrl(q.image_path)} alt={practical ? `Station ${index + 1}` : 'Question'} className={`mx-auto mt-3 w-auto max-w-full rounded-xl ${practical ? 'max-h-[34rem]' : 'max-h-[28rem]'}`} />}
       </div>
 
-      <div className="mt-3 space-y-2">
-        {(q.options || []).map((opt, i) => {
-          const on = a.s === i
-          return (
-            <button
-              key={i}
-              type="button"
-              onClick={() => setAnswer(q.id, { s: i })}
-              aria-pressed={on}
-              className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3.5 text-left text-sm ${on ? 'border-brand-600 bg-brand-50' : 'border-stone-200 bg-white active:bg-stone-50'}`}
-            >
-              <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-bold ${on ? 'bg-brand-600 text-white' : 'bg-stone-100 text-stone-500'}`}>{LETTERS[i]}</span>
-              <span>{opt}</span>
-            </button>
-          )
-        })}
-      </div>
+      {practical ? (
+        <div className="mt-3 space-y-3">
+          {q.parts.map((p, i) => (
+            <div key={p.id} className="rounded-2xl border border-stone-200 bg-white p-4">
+              <label htmlFor={`part-${p.id}`} className="block text-sm font-semibold"><span className="mr-2 text-stone-400">{i + 1}.</span>{p.prompt}</label>
+              <input
+                id={`part-${p.id}`}
+                className={`${inputCls} mt-2`}
+                placeholder="Type your answer"
+                value={typed[p.id] || ''}
+                maxLength={300}
+                autoComplete="off"
+                autoCorrect="off"
+                spellCheck={false}
+                onChange={(e) => setTypedAnswer(p.id, e.target.value)}
+              />
+            </div>
+          ))}
+          <p className="px-1 text-xs text-stone-500">No answers are shown during the paper. Once you submit you will see the model answers and mark your own.</p>
+        </div>
+      ) : (
+        <div className="mt-3 space-y-2">
+          {(q.options || []).map((opt, i) => {
+            const on = a.s === i
+            return (
+              <button
+                key={i}
+                type="button"
+                onClick={() => setAnswer(q.id, { s: i })}
+                aria-pressed={on}
+                className={`flex w-full items-center gap-3 rounded-2xl border px-4 py-3.5 text-left text-sm ${on ? 'border-brand-600 bg-brand-50' : 'border-stone-200 bg-white active:bg-stone-50'}`}
+              >
+                <span className={`grid h-7 w-7 shrink-0 place-items-center rounded-full text-xs font-bold ${on ? 'bg-brand-600 text-white' : 'bg-stone-100 text-stone-500'}`}>{LETTERS[i]}</span>
+                <span>{opt}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       <div className="mt-3 flex items-center justify-between text-sm">
         <button
@@ -225,7 +268,7 @@ export default function MockExam() {
         >
           {a.f ? '⚑ Flagged for review' : '⚐ Flag for review'}
         </button>
-        {a.s != null && (
+        {!practical && a.s != null && (
           <button type="button" onClick={() => setAnswer(q.id, { s: null })} className="text-xs text-stone-400 underline hover:text-stone-600">
             Clear my answer
           </button>
@@ -248,18 +291,18 @@ export default function MockExam() {
       </div>
 
       {showNav && (
-        <Modal title="All questions" onClose={() => setShowNav(false)}>
+        <Modal title={practical ? 'All stations' : 'All questions'} onClose={() => setShowNav(false)}>
           <div className="grid grid-cols-6 gap-2 sm:grid-cols-8">
             {exam.questions.map((x, i) => {
               const ans = answers[x.id]
-              const done = ans?.s != null
+              const done = isDone(x)
               return (
                 <button
                   key={x.id}
                   type="button"
                   onClick={() => { setIndex(i); setShowNav(false) }}
                   className={`relative h-10 rounded-lg border text-sm font-semibold ${done ? 'border-brand-600 bg-brand-600 text-white' : 'border-stone-300 bg-white text-stone-700'} ${i === index ? 'ring-2 ring-gold-500 ring-offset-1' : ''}`}
-                  aria-label={`Question ${i + 1}${done ? ', answered' : ', not answered'}${ans?.f ? ', flagged' : ''}`}
+                  aria-label={`${practical ? 'Station' : 'Question'} ${i + 1}${done ? ', answered' : ', not answered'}${ans?.f ? ', flagged' : ''}`}
                 >
                   {i + 1}
                   {ans?.f && <span className="absolute -right-1 -top-1 text-[11px] text-gold-600">⚑</span>}
@@ -278,8 +321,18 @@ export default function MockExam() {
       {confirming && (
         <Modal title="Submit this paper?" onClose={() => !submitting && setConfirming(false)}>
           <p className="text-sm text-stone-600">
-            You have answered <b>{answeredCount}</b> of <b>{n}</b> questions.
-            {n - answeredCount > 0 && <> <b className="text-red-600">{n - answeredCount} unanswered</b> will count as wrong.</>}
+            {practical ? (
+              <>
+                You have typed an answer for <b>{partsFilled}</b> of <b>{partsTotal}</b> parts across {n} stations.
+                {partsTotal - partsFilled > 0 && <> <b className="text-red-600">{partsTotal - partsFilled} blank</b> will score nothing.</>}
+                {' '}After submitting you can’t change your answers; you will see the model answers and mark yourself.
+              </>
+            ) : (
+              <>
+                You have answered <b>{answeredCount}</b> of <b>{n}</b> questions.
+                {n - answeredCount > 0 && <> <b className="text-red-600">{n - answeredCount} unanswered</b> will count as wrong.</>}
+              </>
+            )}
             {flaggedCount > 0 && <> {flaggedCount} flagged for review.</>}
             {left > 0 && <> You still have {fmtClock(left)} left.</>}
           </p>
@@ -292,7 +345,7 @@ export default function MockExam() {
 
       {submitting && !confirming && (
         <Modal title="Submitting…" onClose={() => {}}>
-          <p className="text-sm text-stone-600">Saving your answers and marking the paper. This takes a moment.</p>
+          <p className="text-sm text-stone-600">{practical ? 'Saving your answers.' : 'Saving your answers and marking the paper.'} This takes a moment.</p>
         </Modal>
       )}
     </div>

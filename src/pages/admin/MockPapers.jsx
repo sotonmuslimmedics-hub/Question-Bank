@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase'
 import { useSections } from '../../lib/useSections'
 import { useSubjects } from '../../lib/useSubjects'
 import { pathOf } from '../../lib/sections'
-import { fmtDate, fmtDuration, fromLocalInput, toLocalInput } from '../../lib/mock'
+import { fmtDate, fmtDuration, fromLocalInput, toLocalInput, paperUnit } from '../../lib/mock'
 import { PageHeader, Notice, Empty, Pill, Modal, card, inputCls, btnDark, btnPrimary, btnGhost, btnDanger, useConfirm } from '../../components/ui'
 
 const GENERIC_STEM = /^\s*study the (image|photo|picture)/i
@@ -47,6 +47,7 @@ export default function MockPapers() {
     return m
   }, [items])
 
+  const wanted = (p) => (p.paper_type === 'practical' ? 'station' : 'mcq')
   const subjectName = (id) => sub.rows.find((s) => s.id === id)?.name
   const ok = (text) => setMsg({ text, tone: 'ok' })
   const bad = (text) => setMsg({ text, tone: 'error' })
@@ -70,8 +71,8 @@ export default function MockPapers() {
   }, success)
 
   function goLive(p) {
-    const list = (byPaper.get(p.id) || []).filter((x) => x.questions.question_type === 'mcq')
-    if (!list.length) return bad('Add some multiple-choice questions first.')
+    const list = (byPaper.get(p.id) || []).filter((x) => x.questions.question_type === wanted(p))
+    if (!list.length) return bad(p.paper_type === 'practical' ? 'Add some photo stations first.' : 'Add some multiple-choice questions first.')
     // Whether a question is published has no bearing here: "unpublished" just means it is not in normal practice yet.
     setStatus(p, 'live', `“${p.title}” is now open to students.`)
   }
@@ -125,7 +126,7 @@ export default function MockPapers() {
   return (
     <div>
       <PageHeader title="Mock papers" actions={<button className={btnDark} onClick={() => setEditing({})}>New paper</button>}>
-        Timed multiple-choice papers for students. Tick questions on the Questions page and use “Add to paper…”. While a question is in an unreleased paper, students can’t see it in normal practice. Set a paper live to open it; when it closes, release it to put its questions back into practice.
+        Timed papers for students: <b>multiple-choice</b> papers, and <b>practical</b> papers made of photo stations that students mark themselves after sitting. Tick questions on the Questions page and use “Add to paper…”. While a question is in an unreleased paper, students can’t see it in normal practice. Set a paper live to open it; when it closes, release it to put its questions back into practice.
       </PageHeader>
       <Notice tone={msg.tone} onClose={() => setMsg({ text: '' })}>{msg.text}</Notice>
 
@@ -135,7 +136,7 @@ export default function MockPapers() {
       <div className="space-y-3">
         {(papers || []).map((p) => {
           const list = byPaper.get(p.id) || []
-          const mcq = list.filter((x) => x.questions.question_type === 'mcq')
+          const mcq = list.filter((x) => x.questions.question_type === wanted(p)) // the questions that count for this paper's type
           const released = !!p.released_at
           const expanded = open === p.id
           return (
@@ -150,11 +151,12 @@ export default function MockPapers() {
                 </div>
               </div>
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-stone-500">
-                <Pill tone="brand">{mcq.length} questions</Pill>
+                <Pill tone={p.paper_type === 'practical' ? 'amber' : 'brand'}>{p.paper_type === 'practical' ? 'Practical' : 'Multiple choice'}</Pill>
+                <Pill tone="brand">{mcq.length} {paperUnit(p.paper_type, mcq.length)}</Pill>
                 <Pill tone="brand">{fmtDuration(p.duration_minutes)}</Pill>
                 {p.opens_at && <span>Opens {fmtDate(p.opens_at)}</span>}
                 {p.closes_at && <span>Closes {fmtDate(p.closes_at)}</span>}
-                {list.length > mcq.length && <span className="text-amber-700">{list.length - mcq.length} photo question(s) are ignored</span>}
+                {list.length > mcq.length && <span className="text-amber-700">{list.length - mcq.length} of the wrong type are ignored</span>}
               </div>
 
               <div className="mt-3 flex flex-wrap gap-2">
@@ -184,7 +186,8 @@ export default function MockPapers() {
                             <div className="min-w-0 flex-1">
                               <div className="line-clamp-2 font-medium">{GENERIC_STEM.test(heading) ? `Photo: ${heading}` : heading}</div>
                               <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-stone-500">
-                                {q.question_type !== 'mcq' && <Pill tone="amber">Photo (ignored)</Pill>}
+                                {q.question_type !== wanted(p) && <Pill tone="amber">{q.question_type === 'station' ? 'Photo (ignored)' : 'Multiple choice (ignored)'}</Pill>}
+                                {q.question_type === 'station' && p.paper_type === 'practical' && <Pill>Photo station</Pill>}
                                 {!q.is_published && <Pill>Unpublished</Pill>}
                                 {subjectName(q.subject_id) && <Pill>{subjectName(q.subject_id)}</Pill>}
                                 <span className="truncate">{pathOf(sec.nodes, q.section_id)}</span>
@@ -216,6 +219,7 @@ export default function MockPapers() {
 function PaperForm({ paper, onClose, onSaved, onError }) {
   const isNew = !paper.id
   const [title, setTitle] = useState(paper.title || '')
+  const [paperType, setPaperType] = useState(paper.paper_type || 'mcq')
   const [description, setDescription] = useState(paper.description || '')
   const [minutes, setMinutes] = useState(paper.duration_minutes || 90)
   const [opens, setOpens] = useState(toLocalInput(paper.opens_at))
@@ -232,6 +236,7 @@ function PaperForm({ paper, onClose, onSaved, onError }) {
     if (opens && closes && new Date(closes) <= new Date(opens)) return setError('The closing time must be after the opening time.')
     setBusy(true)
     const row = {
+      ...(isNew ? { paper_type: paperType } : {}), // a paper's type is fixed once it exists
       title: title.trim(),
       description: description.trim() || null,
       duration_minutes: mins,
@@ -250,16 +255,37 @@ function PaperForm({ paper, onClose, onSaved, onError }) {
     <Modal title={isNew ? 'New mock paper' : 'Edit paper'} onClose={onClose}>
       <form onSubmit={save} className="space-y-3">
         <Notice tone="error">{error}</Notice>
+        {isNew ? (
+          <div className="text-sm font-medium">
+            Type of paper
+            <div className="mt-1 grid gap-2 sm:grid-cols-2">
+              {[['mcq', 'Multiple choice', 'Pick A–E. Marked automatically.'], ['practical', 'Practical (photo stations)', 'Type answers to each station. Students mark themselves afterwards.']].map(([k, label, hint]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setPaperType(k)}
+                  aria-pressed={paperType === k}
+                  className={`rounded-xl border p-3 text-left ${paperType === k ? 'border-brand-600 bg-brand-50' : 'border-stone-300 bg-white'}`}
+                >
+                  <div className="text-sm font-semibold">{label}</div>
+                  <div className="mt-0.5 text-xs font-normal text-stone-500">{hint}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="text-sm text-stone-500">Type: <b>{paper.paper_type === 'practical' ? 'Practical (photo stations)' : 'Multiple choice'}</b>. To change it, make a new paper.</p>
+        )}
         <label className="block text-sm font-medium">
           Name
-          <input className={`${inputCls} mt-1`} value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder="e.g. Mock Paper 1" required />
+          <input className={`${inputCls} mt-1`} value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} placeholder={paperType === 'practical' ? 'e.g. Practical Mock 1' : 'e.g. Mock Paper 1'} required />
         </label>
         <label className="block text-sm font-medium">
           Description <span className="font-normal text-stone-400">(optional)</span>
           <textarea className={`${inputCls} mt-1`} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it covers, who it is for" />
         </label>
         <label className="block text-sm font-medium">
-          Time limit (minutes)
+          Time limit (minutes){paperType === 'practical' && <span className="font-normal text-stone-400"> (for the whole paper, not per station)</span>}
           <input className={`${inputCls} mt-1`} type="number" min="1" max="360" value={minutes} onChange={(e) => setMinutes(e.target.value)} required />
         </label>
         <div className="grid gap-3 sm:grid-cols-2">

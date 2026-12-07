@@ -44,3 +44,6 @@ export function fromLocalInput(value) {
 export function barColour(pct) {
   return pct < 40 ? 'bg-red-400' : pct < 70 ? 'bg-amber-400' : 'bg-emerald-500'
 }
+
+// What a paper is made of, in words
+export const paperUnit = (type, n) => (type === 'practical' ? `station${n === 1 ? '' : 's'}` : `question${n === 1 ? '' : 's'}`)
