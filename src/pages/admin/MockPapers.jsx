@@ -4,7 +4,7 @@ import { supabase } from '../../lib/supabase'
 import { useSections } from '../../lib/useSections'
 import { useSubjects } from '../../lib/useSubjects'
 import { pathOf } from '../../lib/sections'
-import { fmtDate, fmtDuration, fromLocalInput, toLocalInput, paperUnit } from '../../lib/mock'
+import { fmtClock, fmtDate, fmtDuration, fromLocalInput, toLocalInput, paperUnit } from '../../lib/mock'
 import { PageHeader, Notice, Empty, Pill, Modal, card, inputCls, btnDark, btnPrimary, btnGhost, btnDanger, useConfirm } from '../../components/ui'
 
 const GENERIC_STEM = /^\s*study the (image|photo|picture)/i
@@ -153,7 +153,9 @@ export default function MockPapers() {
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-stone-500">
                 <Pill tone={p.paper_type === 'practical' ? 'amber' : 'brand'}>{p.paper_type === 'practical' ? 'Practical' : 'Multiple choice'}</Pill>
                 <Pill tone="brand">{mcq.length} {paperUnit(p.paper_type, mcq.length)}</Pill>
-                <Pill tone="brand">{fmtDuration(p.duration_minutes)}</Pill>
+                {p.timing_mode === 'per_station'
+                  ? <Pill tone="brand">{fmtClock(p.station_seconds)} per station · about {fmtDuration(p.duration_minutes)} in all</Pill>
+                  : <Pill tone="brand">{fmtDuration(p.duration_minutes)}</Pill>}
                 {p.opens_at && <span>Opens {fmtDate(p.opens_at)}</span>}
                 {p.closes_at && <span>Closes {fmtDate(p.closes_at)}</span>}
                 {list.length > mcq.length && <span className="text-amber-700">{list.length - mcq.length} of the wrong type are ignored</span>}
@@ -222,6 +224,8 @@ function PaperForm({ paper, onClose, onSaved, onError }) {
   const [paperType, setPaperType] = useState(paper.paper_type || 'mcq')
   const [description, setDescription] = useState(paper.description || '')
   const [minutes, setMinutes] = useState(paper.duration_minutes || 90)
+  const [timing, setTiming] = useState(paper.timing_mode || 'overall') // practical papers only: 'overall' | 'per_station'
+  const [stationSecs, setStationSecs] = useState(paper.station_seconds || 120)
   const [opens, setOpens] = useState(toLocalInput(paper.opens_at))
   const [closes, setCloses] = useState(toLocalInput(paper.closes_at))
   const [busy, setBusy] = useState(false)
@@ -230,16 +234,23 @@ function PaperForm({ paper, onClose, onSaved, onError }) {
   async function save(e) {
     e.preventDefault()
     setError('')
+    const perStation = paperType === 'practical' && timing === 'per_station'
     const mins = Number(minutes)
+    const secs = Number(stationSecs)
     if (!title.trim()) return setError('Give the paper a name.')
-    if (!Number.isInteger(mins) || mins < 1 || mins > 360) return setError('Time limit must be a whole number of minutes, from 1 to 360.')
+    if (perStation) {
+      if (!Number.isInteger(secs) || secs < 15 || secs > 1800) return setError('Time per station must be a whole number of seconds, from 15 to 1800 (30 minutes).')
+    } else if (!Number.isInteger(mins) || mins < 1 || mins > 360) return setError('Time limit must be a whole number of minutes, from 1 to 360.')
     if (opens && closes && new Date(closes) <= new Date(opens)) return setError('The closing time must be after the opening time.')
     setBusy(true)
     const row = {
       ...(isNew ? { paper_type: paperType } : {}), // a paper's type is fixed once it exists
       title: title.trim(),
       description: description.trim() || null,
-      duration_minutes: mins,
+      // for a per-station paper the database keeps duration_minutes equal to stations x time, so this value is only a placeholder
+      duration_minutes: perStation ? paper.duration_minutes || 1 : mins,
+      timing_mode: perStation ? 'per_station' : 'overall',
+      station_seconds: perStation ? secs : null,
       opens_at: fromLocalInput(opens),
       closes_at: fromLocalInput(closes),
     }
@@ -263,7 +274,7 @@ function PaperForm({ paper, onClose, onSaved, onError }) {
                 <button
                   key={k}
                   type="button"
-                  onClick={() => setPaperType(k)}
+                  onClick={() => { setPaperType(k); if (k === 'mcq') setTiming('overall') }}
                   aria-pressed={paperType === k}
                   className={`rounded-xl border p-3 text-left ${paperType === k ? 'border-brand-600 bg-brand-50' : 'border-stone-300 bg-white'}`}
                 >
@@ -284,10 +295,39 @@ function PaperForm({ paper, onClose, onSaved, onError }) {
           Description <span className="font-normal text-stone-400">(optional)</span>
           <textarea className={`${inputCls} mt-1`} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What it covers, who it is for" />
         </label>
-        <label className="block text-sm font-medium">
-          Time limit (minutes){paperType === 'practical' && <span className="font-normal text-stone-400"> (for the whole paper, not per station)</span>}
-          <input className={`${inputCls} mt-1`} type="number" min="1" max="360" value={minutes} onChange={(e) => setMinutes(e.target.value)} required />
-        </label>
+        {paperType === 'practical' && (
+          <div className="text-sm font-medium">
+            How is it timed?
+            <div className="mt-1 grid gap-2 sm:grid-cols-2">
+              {[['overall', 'One time limit', 'One clock for the whole paper. Students move between stations themselves.'], ['per_station', 'Time per station', 'Circuit style: every station gets the same time, then the paper moves on by itself. No going back.']].map(([k, label, hint]) => (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => setTiming(k)}
+                  aria-pressed={timing === k}
+                  className={`rounded-xl border p-3 text-left ${timing === k ? 'border-brand-600 bg-brand-50' : 'border-stone-300 bg-white'}`}
+                >
+                  <div className="text-sm font-semibold">{label}</div>
+                  <div className="mt-0.5 text-xs font-normal text-stone-500">{hint}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {paperType === 'practical' && timing === 'per_station' ? (
+          <label className="block text-sm font-medium">
+            Time per station (seconds)
+            <input className={`${inputCls} mt-1`} type="number" min="15" max="1800" step="5" value={stationSecs} onChange={(e) => setStationSecs(e.target.value)} required />
+            <span className="mt-1 block text-xs font-normal text-stone-500">
+              = {Number(stationSecs) > 0 ? fmtClock(Number(stationSecs)) : '–'} for each station. The total is this × the number of stations, and changes as you add or remove stations.
+            </span>
+          </label>
+        ) : (
+          <label className="block text-sm font-medium">
+            Time limit (minutes){paperType === 'practical' && <span className="font-normal text-stone-400"> (for the whole paper, not per station)</span>}
+            <input className={`${inputCls} mt-1`} type="number" min="1" max="360" value={minutes} onChange={(e) => setMinutes(e.target.value)} required />
+          </label>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="block text-sm font-medium">
             Opens <span className="font-normal text-stone-400">(optional)</span>

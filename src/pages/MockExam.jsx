@@ -25,8 +25,14 @@ export default function MockExam() {
   const [showNav, setShowNav] = useState(false)
   const [confirming, setConfirming] = useState(false)
   const [submitting, setSubmitting] = useState(false)
+  const [advancing, setAdvancing] = useState(false) // per-station: fetching the next station after the time ran out
 
   const practical = exam?.paper?.paper_type === 'practical'
+  // Per-station timing (circuit style): every station gets the same time. The server decides which station is current from its
+  // own clock; this page only follows it, and can't go back or skip ahead.
+  const perStation = practical && !!exam?.station_seconds
+  const startedRef = useRef(0) // server time the sitting began, ms since epoch
+  const stationRef = useRef(0) // station index this page is showing
 
   const offsetRef = useRef(0) // server clock minus this device's clock, in ms
   const deadlineRef = useRef(0) // server time of the deadline, ms since epoch
@@ -46,6 +52,9 @@ export default function MockExam() {
       if (data.submitted) return nav(`/mocks/${attemptId}/results`, { replace: true })
       offsetRef.current = Date.parse(data.server_now) - Date.now()
       deadlineRef.current = Date.parse(data.deadline_at)
+      startedRef.current = Date.parse(data.started_at)
+      stationRef.current = data.station_index ?? 0
+      if (data.station_seconds) setIndex(data.station_index)
       const saved = Object.fromEntries(Object.entries(data.answers || {}).map(([q, a]) => [q, { s: a.selected, f: a.flagged }]))
       answersRef.current = saved
       setAnswers(saved)
@@ -127,11 +136,36 @@ export default function MockExam() {
     nav(`/mocks/${attemptId}/results`, { replace: true })
   }, [attemptId, flush, nav])
 
+  // ---- moving to the next station (per-station timing) -----------------------
+  const goTo = useCallback(async (idx) => {
+    const prev = stationRef.current
+    stationRef.current = idx
+    setAdvancing(true)
+    await flush() // get the last keystrokes of the station that just ended saved
+    const { data, error: err } = await supabase.rpc('mock_get', { p_attempt: attemptId })
+    setAdvancing(false)
+    if (err || !data) { stationRef.current = prev; return } // try again on the next tick
+    if (data.submitted) return nav(`/mocks/${attemptId}/results`, { replace: true })
+    stationRef.current = data.station_index
+    setExam(data)
+    setIndex(data.station_index)
+  }, [attemptId, flush, nav])
+
   // ---- countdown ----------------------------------------------------------
   useEffect(() => {
     if (!exam) return
     const tick = () => {
-      const s = (deadlineRef.current - (Date.now() + offsetRef.current)) / 1000
+      const now = Date.now() + offsetRef.current
+      if (exam.station_seconds) {
+        const sec = exam.station_seconds
+        const el = (now - startedRef.current) / 1000
+        if (el >= exam.station_count * sec) { setLeft(0); submit(); return } // last station's time is up
+        const idx = Math.floor(el / sec)
+        setLeft((idx + 1) * sec - el)
+        if (idx > stationRef.current && !submittedRef.current) goTo(idx)
+        return
+      }
+      const s = (deadlineRef.current - now) / 1000
       setLeft(s)
       if (s <= 0) submit() // time is up: submit for them
     }
@@ -140,10 +174,10 @@ export default function MockExam() {
     const onVisible = () => { if (document.visibilityState === 'visible') tick() } // background tabs throttle timers
     document.addEventListener('visibilitychange', onVisible)
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVisible) }
-  }, [exam, submit])
+  }, [exam, submit, goTo])
 
   // ---- keyboard: A–E to choose, arrows to move ------------------------------
-  const n = exam?.questions.length || 0
+  const n = perStation ? exam.station_count : exam?.questions.length || 0
   useEffect(() => {
     if (!exam || practical || showNav || confirming || submitting) return // practical: keys go into the answer boxes
     const onKey = (e) => {
@@ -179,8 +213,8 @@ export default function MockExam() {
   const partsTotal = practical ? exam.questions.reduce((t, x) => t + x.parts.length, 0) : 0
   const partsFilled = practical ? exam.questions.reduce((t, x) => t + x.parts.filter((p) => (typed[p.id] || '').trim()).length, 0) : 0
   const flaggedCount = exam.questions.filter((x) => answers[x.id]?.f).length
-  const urgent = left !== null && left < 60
-  const warn = left !== null && left < 600
+  const urgent = left !== null && left < (perStation ? 10 : 60)
+  const warn = left !== null && left < (perStation ? 30 : 600)
   const last = index === n - 1
 
   return (
@@ -190,7 +224,7 @@ export default function MockExam() {
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="truncate text-xs font-semibold text-stone-500">{exam.paper.title}</div>
-            <div className="text-sm font-bold">{practical ? 'Station' : 'Question'} {index + 1} of {n}</div>
+            <div className="text-sm font-bold">{practical ? 'Station' : 'Question'} {index + 1} of {n}{perStation && <span className="ml-2 text-xs font-normal text-stone-500">{fmtClock(exam.station_seconds)} each</span>}</div>
           </div>
           {/* fixed width, so the box never resizes when the save message below it changes */}
           <div className="w-28 shrink-0 text-center">
@@ -209,7 +243,7 @@ export default function MockExam() {
           </div>
         </div>
         <div className="mt-2 h-1 overflow-hidden rounded-full bg-stone-200">
-          <div className="h-full bg-brand-500 transition-all" style={{ width: `${practical ? (partsFilled / Math.max(1, partsTotal)) * 100 : (answeredCount / n) * 100}%` }} />
+          <div className="h-full bg-brand-500 transition-all" style={{ width: `${perStation ? Math.min(100, ((index * exam.station_seconds + exam.station_seconds - (left ?? 0)) / (n * exam.station_seconds)) * 100) : practical ? (partsFilled / Math.max(1, partsTotal)) * 100 : (answeredCount / n) * 100}%` }} />
         </div>
       </div>
 
@@ -238,7 +272,11 @@ export default function MockExam() {
               />
             </div>
           ))}
-          <p className="px-1 text-xs text-stone-500">No answers are shown during the paper. Once you submit you will see the model answers and mark your own.</p>
+          <p className="px-1 text-xs text-stone-500">
+            {perStation
+              ? <>The paper moves to the next station by itself when the timer reaches zero. You can’t go back. {last ? 'This is the last station.' : ''} No answers are shown until the end, when you mark yourself.</>
+              : 'No answers are shown during the paper. Once you submit you will see the model answers and mark your own.'}
+          </p>
         </div>
       ) : (
         <div className="mt-3 space-y-2">
@@ -260,7 +298,7 @@ export default function MockExam() {
         </div>
       )}
 
-      <div className="mt-3 flex items-center justify-between text-sm">
+      {!perStation && <div className="mt-3 flex items-center justify-between text-sm">
         <button
           type="button"
           onClick={() => setAnswer(q.id, { f: !a.f })}
@@ -273,10 +311,16 @@ export default function MockExam() {
             Clear my answer
           </button>
         )}
-      </div>
+      </div>}
 
       {/* bottom bar sits on top of the phone tab bar, like the practice quiz */}
       <div className="fixed inset-x-0 bottom-[var(--nav-h,0px)] z-20 border-t border-stone-200 bg-white px-4 py-3">
+        {perStation ? (
+          <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
+            <span className="text-sm text-stone-500">{last ? 'Last station' : 'Moves on automatically'}</span>
+            {last && <button type="button" onClick={() => setConfirming(true)} className={`${btnPrimary} shrink-0`}>Finish paper</button>}
+          </div>
+        ) : (
         <div className="mx-auto flex max-w-2xl items-stretch justify-between gap-2">
           <button type="button" disabled={index === 0} onClick={() => setIndex(index - 1)} className={`${outlineBtn} shrink-0`}>← Back</button>
           <button type="button" onClick={() => setShowNav(true)} className={`${outlineBtn} flex-1 sm:flex-none`}>
@@ -288,6 +332,7 @@ export default function MockExam() {
             <button type="button" onClick={() => setIndex(index + 1)} className={`${btnDark} shrink-0`}>Next →</button>
           )}
         </div>
+        )}
       </div>
 
       {showNav && (

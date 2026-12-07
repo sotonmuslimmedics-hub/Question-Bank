@@ -91,6 +91,16 @@ broken, or hidden but actually allowed.
     (`mock_pq_type`) stops the wrong kind of question being added (MCQ paper = MCQs, practical paper = stations). The
     "Add to paper…" dialog and `MockPapers.jsx` are type-aware. Station *parts* are scored, not whole stations: a station with 2
     parts is worth 2.
+  - **Per-station timing** (practical papers only; `mock_papers.timing_mode` = `'overall'` (default) or `'per_station'`, with
+    `station_seconds` 15–1800). In per-station mode every station gets the same time and the paper moves on by itself, with no
+    going back (circuit style). The server decides which station is current purely from its own clock
+    (`floor(elapsed / station_seconds)`, counted from `mock_attempts.started_at`), so the browser can't extend or skip a station.
+    `mock_start` sets the deadline to stations × seconds and copies `station_seconds` onto the sitting, so later edits to the paper
+    can't change a sitting already underway. `mock_get` only returns the stations reached so far (later photos aren't sent early)
+    and `mock_save` ignores writes to any station but the current one (the previous one stays writable for 4 s, via
+    `mock_station_writable`). `MockExam.jsx` follows the server clock and re-fetches the next station when time runs out.
+    `mock_papers.duration_minutes` is kept equal to the total (stations × seconds, rounded up, max 360) by triggers, so other
+    screens that show it stay right.
   - **Payment hook.** `mock_can_access(paper)` currently returns true for everyone; change it when payment goes live.
   - **Privacy.** Sittings are readable only by their owner (not even admins). The cohort percentile in
     `mock_results` appears only when 5+ students have sat the paper, using each student's first sitting.

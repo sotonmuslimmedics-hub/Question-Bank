@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
-import { fmtDate, fmtDuration, paperUnit } from '../lib/mock'
+import { fmtClock, fmtDate, fmtDuration, paperUnit } from '../lib/mock'
 import { PageHeader, Notice, Empty, Pill, Modal, card, btnDark, btnPrimary, btnGhost } from '../components/ui'
 
 // Student-facing list of timed mock papers.
@@ -58,7 +58,9 @@ export default function Mocks() {
               <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-stone-500">
                 <Pill tone="brand">{p.question_count} {paperUnit(p.paper_type, p.question_count)}</Pill>
                 {p.paper_type === 'practical' && <Pill tone="amber">Practical · self-marked</Pill>}
-                <Pill tone="brand">{fmtDuration(p.duration_minutes)}</Pill>
+                {p.timing_mode === 'per_station'
+                  ? <Pill tone="brand">{fmtClock(p.station_seconds)} per station · about {fmtDuration(p.duration_minutes)}</Pill>
+                  : <Pill tone="brand">{fmtDuration(p.duration_minutes)}</Pill>}
                 {p.closes_at && live && <span>Closes {fmtDate(p.closes_at)}</span>}
                 {p.opens_at && new Date(p.opens_at) > new Date() && <span>Opens {fmtDate(p.opens_at)}</span>}
               </div>
@@ -107,8 +109,18 @@ export default function Mocks() {
       {confirming && (
         <Modal title={`Start “${confirming.title}”?`} onClose={() => setConfirming(null)}>
           <ul className="list-disc space-y-1.5 pl-5 text-sm text-stone-600">
-            <li>You have <b>{fmtDuration(confirming.duration_minutes)}</b> for <b>{confirming.question_count} {paperUnit(confirming.paper_type, confirming.question_count)}</b>. The clock starts now.</li>
-            <li>It keeps running if you close the page. Come back to this screen and tap Resume.</li>
+            {confirming.timing_mode === 'per_station' ? (
+              <>
+                <li>There are <b>{confirming.question_count} {paperUnit(confirming.paper_type, confirming.question_count)}</b> with <b>{fmtClock(confirming.station_seconds)}</b> each, about {fmtDuration(confirming.duration_minutes)} in all. The clock starts now.</li>
+                <li>When a station’s time is up, the paper <b>moves on by itself</b>. You can’t go back or skip ahead, so don’t leave the page.</li>
+                <li>If you close the page, the clock keeps running and you rejoin at whichever station is current.</li>
+              </>
+            ) : (
+              <>
+                <li>You have <b>{fmtDuration(confirming.duration_minutes)}</b> for <b>{confirming.question_count} {paperUnit(confirming.paper_type, confirming.question_count)}</b>. The clock starts now.</li>
+                <li>It keeps running if you close the page. Come back to this screen and tap Resume.</li>
+              </>
+            )}
             {confirming.paper_type === 'practical' ? (
               <li>You type an answer for each part of each station. After you submit (or time runs out) you see the model answers and <b>mark yourself</b>.</li>
             ) : (
